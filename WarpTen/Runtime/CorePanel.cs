@@ -4,7 +4,7 @@ using HarmonyLib;
 using Items.Interface.Service;
 using Items.Model;
 using Newtonsoft.Json.Linq;
-using StellarStriderLib;
+using ManagedPart = StellarWorks.Parts.PartContext;
 using TMPro;
 using UI.Inventory;
 using UnityEngine.UI;
@@ -29,7 +29,7 @@ namespace WarpTen.Runtime
         private static Vector2 anchorMin, anchorMax, pivot, size, position;
         private static GameObject window;
         private static TMP_Text matrixDetails, footer;
-        private static PartInstance core;
+        private static ManagedPart core;
         private static ScrollRect scroll;
         private static Button coreTab, nacelleTab;
         private static Button matrixTab;
@@ -46,7 +46,7 @@ namespace WarpTen.Runtime
             "Status",
             "Warp eligibility",
             "Production",
-            "Hydrogen",
+            "Fuel",
             "Plasma output",
             "Plasma demand",
             "Charge time",
@@ -302,7 +302,7 @@ namespace WarpTen.Runtime
                 return;
             if (chestGrid == null || !chestGrid.isActiveAndEnabled || originalParent == null ||
                 !originalParent.gameObject.activeInHierarchy || core == null || !core.IsActive ||
-                !StriderRegistry.WorldReady)
+                !Content.WorldReady)
             {
                 Clear();
                 return;
@@ -336,8 +336,8 @@ namespace WarpTen.Runtime
             if (Time.unscaledTime < nextRefresh)
                 return;
             nextRefresh = Time.unscaledTime + .2f;
-            var sample = core.State.Get<JObject>("engineering");
-            matrixDetails.text = CoreInventory.Read(core, out var grade)
+            var sample = core.Replicated<JObject>(WarpPartState.Id, "engineering");
+            matrixDetails.text = CoreInventory.Read(CoreInventory.ClientNative(core), out var grade)
                 ? $"Grade {grade.Code} installed   •   {grade.MaxPlasmaRate:F1} plasma/s capacity"
                 : "No matrix installed\nInsert a grade A–D matrix";
             coreTab.interactable = matrixSelected || nacelles;
@@ -367,7 +367,12 @@ namespace WarpTen.Runtime
                         ? sample["diagnostics"]["warpRestriction"]
                         : "Allowed");
                 Set("Production", sample["diagnostics"]?["productionStatus"]);
-                Set("Hydrogen", Number(sample["hydrogenRate"], "F3", " units/s"));
+                Set("Fuel", (string)sample["fuelType"] switch
+                {
+                    "heliumPlasma" => "Helium Plasma · " + Number(sample["heliumPlasmaRate"], "F3", " units/s"),
+                    "hydrogen" => "Hydrogen · " + Number(sample["hydrogenRate"], "F3", " units/s"),
+                    _ => "0.000 units/s"
+                });
                 Set("Plasma output", Number(sample["plasmaOutput"], "F2", " /s"));
                 Set("Plasma demand", Number(sample["plasmaDemand"], "F2", " /s"));
                 Set("Charge time", Number(sample["chargeSeconds"], "F1", " s"));

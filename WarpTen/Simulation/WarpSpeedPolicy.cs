@@ -7,6 +7,7 @@ namespace WarpTen.Simulation
         public const double MinimumSpeed = 1000;
         public const string Curve = "capped-logarithmic-v1";
         public const double Sharpness = 1000;
+        internal static readonly double NativeVectorSpeedLimit = Sqrt(float.MaxValue / 3d);
 
         public static bool Sustained(double flow, double minimumFlow) =>
             Tuning.Finite(flow) && minimumFlow > 0 && flow >= minimumFlow * (1 - 1e-6);

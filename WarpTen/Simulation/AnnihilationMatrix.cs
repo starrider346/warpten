@@ -4,6 +4,13 @@ using static System.Math;
 
 namespace WarpTen.Simulation
 {
+    internal enum DriveFuel
+    {
+        None,
+        Hydrogen,
+        HeliumPlasma
+    }
+
     public readonly struct MatrixGrade
     {
         public const double CoilRate = .4;
@@ -42,14 +49,24 @@ namespace WarpTen.Simulation
 
     public static class MatrixPolicy
     {
+        private const double HeliumPerPlasma = .1;
+
         public static MatrixProduction Produce(MatrixGrade grade, double dt, double hydrogen, double demand)
         {
-            if (grade.RatedCoils <= 0 || !Tuning.Finite(dt) || dt <= 0 || !Tuning.Finite(hydrogen) || hydrogen <= 0 ||
+            var produced = Produce(grade, dt, hydrogen, demand, DriveFuel.Hydrogen);
+            return new MatrixProduction(produced.Fuel, produced.Plasma);
+        }
+
+        internal static (double Fuel, double Plasma) Produce(MatrixGrade grade, double dt, double availableFuel,
+            double demand, DriveFuel fuel)
+        {
+            if (fuel == DriveFuel.None || grade.RatedCoils <= 0 || !Tuning.Finite(dt) || dt <= 0 ||
+                !Tuning.Finite(availableFuel) || availableFuel <= 0 ||
                 !Tuning.Finite(demand) || demand <= 0)
                 return default;
-            var plasma = Min(grade.MaxPlasmaRate * dt,
-                Min(demand * dt, hydrogen * grade.PlasmaPerHydrogen));
-            return new MatrixProduction(plasma * grade.HydrogenPerPlasma, plasma);
+            var fuelPerPlasma = fuel == DriveFuel.HeliumPlasma ? HeliumPerPlasma : grade.HydrogenPerPlasma;
+            var plasma = Min(grade.MaxPlasmaRate * dt, Min(demand * dt, availableFuel * (1 / fuelPerPlasma)));
+            return (Min(availableFuel, plasma * fuelPerPlasma), plasma);
         }
     }
 }

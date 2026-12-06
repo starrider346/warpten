@@ -21,13 +21,18 @@ namespace WarpTen.Runtime
             using var bytes = new MemoryStream();
             stream.CopyTo(bytes);
             var adapter = Assembly.Load(bytes.ToArray());
+            var grade = Simulation.MatrixGrade.All[0];
+            var heliumRate = Simulation.MatrixPolicy.Produce(grade, 1, double.MaxValue, grade.MaxPlasmaRate,
+                Simulation.DriveFuel.HeliumPlasma).Fuel;
             adapter.GetType("WarpTen.Ponder.Adapter", true).GetMethod("Initialize").Invoke(null, new object[]
             {
                 typeof(Plugin).Assembly,
                 PartCatalog.Parts.Select(p => Content.ModId + ":" + p.Id).ToArray(),
                 (float)DriveRuntime.Tuning.ChargeSeconds,
                 (float)DriveRuntime.Tuning.MinimumFlowFraction,
-                Simulation.MatrixGrade.All[0].MaxHydrogenRate
+                grade.MaxHydrogenRate,
+                heliumRate,
+                Content.FuelSocket
             });
         }
     }

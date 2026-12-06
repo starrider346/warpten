@@ -5,16 +5,14 @@ using System.Reflection;
 using System;
 using MelonLoader;
 using Newtonsoft.Json.Linq;
-using Ships.Interface.Model.Parts.Common;
+using StellarWorks.API;
 using Ships.Interface.Model.Parts;
-using StellarStriderLib;
 
 namespace WarpTen.Runtime
 {
     internal static class OptionalPeripheral
     {
-        internal static Action<SocketObject> ConfigureSocket { get; private set; }
-        internal static bool Enabled => ConfigureSocket != null;
+        internal static bool Enabled { get; private set; }
 
         private static void ValidateContract(Assembly assembly)
         {
@@ -61,7 +59,7 @@ namespace WarpTen.Runtime
                 throw new MissingMethodException(device.FullName, ".ctor");
             var definition = Api("PeripheralDefinition");
             Property(definition, "TypeId", typeof(string), true);
-            Property(definition, "Part", typeof(PartRef), true);
+            Property(definition, "Part", typeof(ContentId), true);
             Property(definition, "SocketId", typeof(byte), true);
             Property(definition, "Methods", typeof(IReadOnlyList<string>), true);
             Property(definition, "CreateDevice", typeof(Func<,>).MakeGenericType(context, device), true);
@@ -81,9 +79,8 @@ namespace WarpTen.Runtime
             {
                 var api = compute.GetType("Compute.Api.PeripheralRegistry", true);
                 var definition = compute.GetType("Compute.Api.PeripheralDefinition", true);
-                if (api.GetMethod("Register", new[] { definition })?.ReturnType != typeof(void) ||
-                    api.GetMethod("ConfigureSocket", new[] { typeof(SocketObject) })?.ReturnType != typeof(void))
-                    throw new MissingMethodException("Compatible public peripheral registry/socket API unavailable.");
+                if (api.GetMethod("Register", new[] { definition })?.ReturnType != typeof(void))
+                    throw new MissingMethodException("Compatible public peripheral registry API unavailable.");
                 ValidateContract(compute);
                 using var stream =
                     typeof(OptionalPeripheral).Assembly.GetManifestResourceStream("WarpTen.StellarCompute.dll");
@@ -92,14 +89,14 @@ namespace WarpTen.Runtime
                 using var bytes = new MemoryStream();
                 stream.CopyTo(bytes);
                 var adapter = Assembly.Load(bytes.ToArray());
-                ConfigureSocket = (Action<SocketObject>)adapter.GetType("WarpTen.StellarCompute.Adapter", true)
-                    .GetMethod("Initialize").Invoke(null,
-                        new object[] { (Func<uint, ushort, JObject>)TelemetrySnapshots.Read });
-                info("StellarCompute warp telemetry registered (core Peripheral socket 4).");
+                adapter.GetType("WarpTen.StellarCompute.Adapter", true).GetMethod("Initialize").Invoke(null,
+                    new object[] { Content.Key("core"), Content.TelemetrySocket, (Func<uint, ushort, JObject>)TelemetrySnapshots.Read });
+                Enabled = true;
+                info($"StellarCompute warp telemetry registered (core Peripheral socket {Content.TelemetrySocket}).");
             }
             catch (Exception error)
             {
-                ConfigureSocket = null;
+                Enabled = false;
                 warning("Optional StellarCompute telemetry unavailable; using the normal core. " +
                         (error.InnerException ?? error).Message);
             }

@@ -57,7 +57,7 @@ namespace WarpTen.Runtime
             Property(step, "Caption", typeof(string));
             Property(step, "Duration", typeof(float));
             const string vector = "UnityEngine.Vector3", color = "System.Nullable`1[[UnityEngine.Color";
-            Method(scene, "AddPart", "UnityEngine.GameObject", false, "System.String", "StellarStriderLib.PartRef", vector, vector);
+            Method(scene, "AddPart", "UnityEngine.GameObject", false, "System.String", "StellarWorks.API.ContentId", vector, vector);
             Method(scene, "CreateObject", "UnityEngine.GameObject", false, "System.String");
             Method(scene, "GetObject", "UnityEngine.GameObject", false, "System.String");
             Method(scene, "GetSocket", "UnityEngine.Transform", false, "System.String", "System.Byte");

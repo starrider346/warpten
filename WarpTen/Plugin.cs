@@ -3,22 +3,22 @@ using System;
 using MelonLoader.Utils;
 using MelonLoader;
 using Newtonsoft.Json;
-using StellarStriderLib;
+using StellarWorks.API;
 using UnityEngine.InputSystem;
 using UnityEngine;
 using WarpTen.Runtime;
 using WarpTen.Simulation;
 
-[assembly: MelonInfo(typeof(WarpTen.Plugin), "Warp10", "1.1.0", "StriderDev")]
+[assembly: MelonInfo(typeof(WarpTen.Plugin), "Warp10", "2.0.0", "StriderDev")]
 [assembly: MelonGame("CuriousOwlGames", "StellarDrive")]
-[assembly: MelonAdditionalDependencies("StellarStriderLib")]
+[assembly: MelonAdditionalDependencies("StellarWorks")]
 [assembly: MelonOptionalDependencies("Compute", "Ponder")]
 
 namespace WarpTen
 {
     public sealed class Plugin : MelonMod
     {
-        private ModRegistry registry;
+        private IDisposable worldOpening, worldUnloading;
 
         public sealed class Settings
         {
@@ -40,18 +40,15 @@ namespace WarpTen
             if (!File.Exists(path) || oldReserve)
                 File.WriteAllText(path, JsonConvert.SerializeObject(settings, Formatting.Indented));
             DriveRuntime.Tuning = settings.Balance;
-            registry = StriderRegistry.Create(Content.ModId, typeof(Plugin).Assembly);
+            var mod = StellarWorksApi.RegisterMod(Content.ModId, typeof(Plugin).Assembly);
             OptionalPeripheral.Initialize();
-            Content.Register(registry);
-            OptionalPonder.Initialize();
-            registry.WorldBound += Content.Bind;
-            registry.WorldUnbinding += Clear;
+            Content.Register(mod);
+            worldOpening = mod.Events.World.Opening.Subscribe("bind_warp", _ => Content.Bind());
+            worldUnloading = mod.Events.World.Unloading.Subscribe("clear_warp", _ => Clear());
             NativeHooks.Install(HarmonyInstance);
-            ConduitBuildTool.Install(HarmonyInstance);
-            CoilBuildTool.Install(HarmonyInstance);
             WarpTunnel.Install(HarmonyInstance);
-            InfuserHover.Install(HarmonyInstance);
             CorePanel.Install(HarmonyInstance);
+            OptionalPonder.Initialize();
             MelonLogger.Msg(
                 "WarpTen ready.");
         }
@@ -79,8 +76,6 @@ namespace WarpTen
         private static void Clear()
         {
             CorePanel.Clear();
-            ConduitBuildTool.Clear();
-            CoilBuildTool.Clear();
             WarpTunnel.Clear();
             NacelleDebug.Clear();
             NacelleGeometry.Clear();
@@ -90,14 +85,12 @@ namespace WarpTen
 
         public override void OnDeinitializeMelon()
         {
-            if (registry != null)
-            {
-                registry.WorldBound -= Content.Bind;
-                registry.WorldUnbinding -= Clear;
-            }
+            worldOpening?.Dispose();
+            worldUnloading?.Dispose();
 
             CorePanel.Shutdown();
             WarpTunnel.Shutdown();
+            WarpDragFlight.Uninstall();
             HarmonyInstance.UnpatchSelf();
             Clear();
         }

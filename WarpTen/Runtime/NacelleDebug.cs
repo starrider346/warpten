@@ -1,20 +1,18 @@
 using System.Collections.Generic;
 using System.Linq;
 using MelonLoader;
-using Ships.Interface.Model.Parts;
+using Ships.Services;
 using Ships;
-using StellarStriderLib;
 using UnityEngine.Rendering;
 using UnityEngine;
 using WarpTen.Simulation;
+using static Core.Services.ServiceLocator;
 using static UnityEngine.Object;
 
 namespace WarpTen.Runtime
 {
     internal static class NacelleDebug
     {
-        private static readonly Dictionary<PartContext, TrackedShipClient> Ships = new();
-
         private static readonly Color WidthColor = new(.1f, .8f, 1, .12f),
             CurveColor = new(1, .8f, .15f, .12f),
             InvalidColor = new(1, .15f, .1f, .18f);
@@ -27,18 +25,6 @@ namespace WarpTen.Runtime
         private static TrackedShipClient selected;
         private static string status;
 
-        public static void Observe(PartInstance p)
-        {
-            if (!p.IsServer && p.Ship is TrackedShipClient ship && Content.IsCore(p.Part))
-                Ships[p.Id] = ship;
-        }
-
-        public static void Remove(PartInstance p)
-        {
-            if (!p.IsServer)
-                Ships.Remove(p.Id);
-        }
-
         public static void Toggle()
         {
             enabled = !enabled;
@@ -49,11 +35,14 @@ namespace WarpTen.Runtime
 
         public static void LateUpdate()
         {
-            if (!enabled || !StriderRegistry.WorldReady)
+            if (!enabled || !Content.WorldReady)
                 return;
             var camera = Camera.main;
-            var next = InfuserHover.HoveredShip ?? Ships.Values.Distinct()
-                .Where(s => !s.IsShipDestroyed && s.IsVisualLoaded && s.VisualObject != null).OrderBy(s =>
+            var ships = GetService<ShipsClientTracker>();
+            if (ships == null) return;
+            var next = InfuserHover.FindShip(ships, camera) ?? ships.Ships
+                .Where(s => !s.IsShipDestroyed && s.IsVisualLoaded && s.VisualObject != null && s.StatefulParts.Any(Content.IsCore))
+                .OrderBy(s =>
                     camera == null ? 0 : (s.VisualObject.transform.position - camera.transform.position).sqrMagnitude)
                 .FirstOrDefault();
             if (next == null)
@@ -171,7 +160,7 @@ namespace WarpTen.Runtime
 
         public static void OnGUI()
         {
-            if (!enabled || !StriderRegistry.WorldReady)
+            if (!enabled || !Content.WorldReady)
                 return;
             GUI.Box(new Rect(20, 590, 780, 100),
                 "F9 nacelle rules — hovered infuser or nearest ship\nCyan: width limits | Yellow: curved clear zone | Red: violated rule\n" +
@@ -247,7 +236,6 @@ namespace WarpTen.Runtime
         {
             enabled = false;
             ReleaseSurfaces();
-            Ships.Clear();
             status = null;
             if (material != null)
                 Destroy(material);

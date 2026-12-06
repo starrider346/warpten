@@ -10,7 +10,8 @@ using Ships.Interface.Model.Parts.State;
 using Ships.Interface.Model.Parts.StateTypes;
 using Ships.Interface.Model.Parts;
 using Ships;
-using StellarStriderLib;
+using StellarWorks.Parts;
+using ManagedPart = StellarWorks.Parts.PartContext;
 using UnityEngine;
 using WarpTen.Simulation;
 using WorldProvision.Interface.Services;
@@ -25,7 +26,6 @@ namespace WarpTen.Runtime
 {
     internal static class DriveRuntime
     {
-        private static readonly Dictionary<PartContext, PartInstance> Parts = new();
         private static readonly Dictionary<uint, DriveSimulation> Drives = new();
         private static readonly Dictionary<uint, (uint Space, PreciseWorldPosition Position)> WarpPositions = new();
         private static readonly Dictionary<uint, WarpEntryPolicy> Entries = new();
@@ -36,60 +36,41 @@ namespace WarpTen.Runtime
 
         public static bool TryGet(uint id, out DriveSimulation drive) => Drives.TryGetValue(id, out drive);
 
-        public static void Add(PartInstance p)
+        public static void Add(ManagedPart part)
         {
-            if (!p.IsServer)
-                CoreInventory.Add(p);
-            if (p.IsServer)
-            {
-                Parts[p.Id] = p;
-                if (Content.IsCore(p.Part) && p.Ship is TrackedShipServer ship)
-                {
-                    Drives.Remove(p.Id.ShipId);
-                    OwnedShips.Add(p.Id.ShipId);
-                    CoreInventory.Add(p);
-                }
-            }
+            if (part.Definition.Id != Content.Key("core") || part.NativeAddress is not { } address) return;
+            Drives.Remove(address.ShipId);
+            OwnedShips.Add(address.ShipId);
         }
 
-        public static void Remove(PartInstance p)
+        public static void Remove(ManagedPart part)
         {
-            CoreInventory.Remove(p);
-            InfuserHover.Remove(p);
-            NacelleDebug.Remove(p);
-            if (Content.IsCore(p.Part))
-                TelemetrySnapshots.Remove(p.Id.ShipId, p.Id.PartId);
-            if (Content.IsCore(p.Part))
-                PlasmaConduits.Forget(p.Ship as TrackedShip);
-            if (Content.IsCore(p.Part))
-                NacelleGeometry.Forget(p.Ship as TrackedShip);
-            if (p.IsServer)
+            if (part.Definition.Id != Content.Key("core") || part.NativeAddress is not { } address) return;
+            TelemetrySnapshots.Remove(address.ShipId, address.PartId);
+            Drives.Remove(address.ShipId);
+            PendingEntries.Remove(address.ShipId);
+            WarpDragFlight.Forget(address.ShipId);
+            if (GetService<ShipsServerTracker>()?.TryGetTrackedShip(address.ShipId, out var ship) == true)
             {
-                Parts.Remove(p.Id);
-                if (Content.IsCore(p.Part))
-                {
-                    Drives.Remove(p.Id.ShipId);
-                    PendingEntries.Remove(p.Id.ShipId);
-                }
+                PlasmaConduits.Forget(ship);
+                NacelleGeometry.Forget(ship);
             }
         }
 
         public static void Clear()
         {
-            CoreInventory.Clear();
-            InfuserHover.Clear();
             TelemetrySnapshots.Clear();
             PlasmaConduits.Clear();
-            Parts.Clear();
             Drives.Clear();
             Entries.Clear();
             PendingEntries.Clear();
             WarpPositions.Clear();
+            WarpDragFlight.Clear();
             OwnedShips.Clear();
         }
 
-        private static PartInstance Instance(uint ship, ushort part) =>
-            Parts.TryGetValue(new PartContext(ship, part), out var p) && p.IsActive ? p : null;
+        private static WarpPartState Instance(uint ship, ushort part) =>
+            Content.Mod.World.FindNativePart(ship, part, ComponentRole.Authority)?.GetComponent<WarpPartState>();
 
         private static FluidGroupServerState Fluid(uint ship, ushort part, byte port)
         {
@@ -117,29 +98,10 @@ namespace WarpTen.Runtime
 
         public static void Complete(TrackedShipServer ship, float dt)
         {
-            if (!StriderRegistry.WorldReady || Content.CoreId == 0 || !Tuning.Finite(dt) || dt <= 0)
+            if (!Content.WorldReady || !Tuning.Finite(dt) || dt <= 0)
                 return;
-            var hydrogenRate = 0d;
-            var plasmaRate = 0d;
-            foreach (var part in ship.StatefulParts.Where(Content.IsCore).ToArray())
-            {
-                CoreInventory.RetirePower(ship.Id, part.Id);
-                var instance = Instance(ship.Id, part.Id);
-                if (instance == null || !CoreInventory.Read(instance, out var grade))
-                    continue;
-                var input = Fluid(ship.Id, part.Id, 2);
-                var produced =
-                    MatrixPolicy.Produce(grade, dt, Available(input, Hydrogen), ConnectedDemand(ship, part.Id));
-                if (produced.Hydrogen > 0)
-                {
-                    input.RemoveFluid((float)produced.Hydrogen);
-                }
-
-                hydrogenRate = produced.Hydrogen / dt;
-                plasmaRate = produced.Plasma / dt;
-            }
-
             var cores = ship.StatefulParts.Where(Content.IsCore).ToArray();
+            foreach (var part in cores) CoreInventory.EnsureSingleSlot(ship, part);
             if (cores.Length == 0)
             {
                 var unpowered = ship.StatefulParts.Where(p => p.Settings.id == Content.InfuserId).ToArray();
@@ -151,15 +113,21 @@ namespace WarpTen.Runtime
                 foreach (var infuser in unpowered)
                 {
                     var feed = NacelleGeometry.Feed(ship, infuser);
-                    Instance(ship.Id, infuser.Id)?.State.Set("status",
+                    Instance(ship.Id, infuser.Id)?.SetStatus(
                         InfuserDiagnostics.Describe(optimal, feed.Coils,
                             new[] { "Install one Warp Core and two aligned infusers", feed.Issue }, false, "Offline"));
                 }
+
+                if (OwnedShips.Contains(ship.Id))
+                    foreach (var part in ship.StatefulParts.Where(p => p.Settings.id == Content.CoilId ||
+                                 p.Settings.id == Content.InfuserId || Content.IsConduit(p.Settings.id)))
+                        PublishCharge(ship.Id, part.Id, 0, false);
 
                 Drives.Remove(ship.Id);
                 Entries.Remove(ship.Id);
                 PendingEntries.Remove(ship.Id);
                 WarpPositions.Remove(ship.Id);
+                WarpDragFlight.Forget(ship.Id);
                 return;
             }
 
@@ -167,6 +135,7 @@ namespace WarpTen.Runtime
             var coreInstance = Instance(ship.Id, corePart.Id);
             if (coreInstance == null)
                 return;
+            OwnedShips.Add(ship.Id);
             var geometry = NacelleGeometry.Find(ship);
             var infusers = ship.StatefulParts.Where(p => p.Settings.id == Content.InfuserId).OrderBy(p => p.Id)
                 .ToArray();
@@ -177,23 +146,34 @@ namespace WarpTen.Runtime
             var network = PlasmaConduits.Find(ship);
             var rates = feeds.Select(f => Tuning.NacelleRate(f.Coils)).ToArray();
             var totalDemand = ConnectedDemand(ship, corePart.Id);
+            var hasMatrix = CoreInventory.Read(corePart, out var matrixGrade);
+            var input = Fluid(ship.Id, corePart.Id, Content.FuelSocket);
+            var heliumInput = Content.HeliumId != 0 && input?.FluidItemId == Content.HeliumId;
+            var fuel = heliumInput ? DriveFuel.HeliumPlasma :
+                input?.FluidItemId == Hydrogen ? DriveFuel.Hydrogen : DriveFuel.None;
+            var availableFuel = Available(input, heliumInput ? Content.HeliumId : Hydrogen);
+            var produced = MatrixPolicy.Produce(matrixGrade, dt, availableFuel, totalDemand, fuel);
+            if (produced.Fuel > 0)
+                input.RemoveFluid((float)produced.Fuel);
+            var fuelRate = produced.Fuel / dt;
+            var plasmaRate = produced.Plasma / dt;
+            var fuelType = produced.Fuel <= 0 ? null : heliumInput ? "heliumPlasma" : "hydrogen";
+            var fuelName = heliumInput ? "Helium" : "Hydrogen";
             for (var i = 0; i < infusers.Length; i++)
             {
                 var connected = network.Connected(corePart.Id, infusers[i].Id);
                 flows[i] = PlasmaDelivery.Share(plasmaRate, connected ? rates[i] : 0, totalDemand);
-                Instance(ship.Id, infusers[i].Id)?.State.Set(new JObject
-                    { ["plasmaConnected"] = connected, ["plasmaDemand"] = rates[i], ["plasmaDelivered"] = flows[i] });
+                Instance(ship.Id, infusers[i].Id)?.SetFlow(connected, rates[i], flows[i]);
             }
 
             foreach (var part in ship.StatefulParts)
                 if (PlasmaConduits.Kind(part, out var kind) && kind >= PlasmaPartKind.Straight)
                 {
                     var connected = network.Connected(corePart.Id, part.Id);
-                    Instance(ship.Id, part.Id)?.State.Set(new JObject
-                    {
-                        ["plasmaConnected"] = connected,
-                        ["charge"] = connected && totalDemand > 0 ? Min(1, plasmaRate / totalDemand) : 0
-                    });
+                    var conduit = Instance(ship.Id, part.Id);
+                    conduit?.SetFlow(connected, 0, 0);
+                    conduit?.SetCharge(connected && totalDemand > 0 ? Min(1, plasmaRate / totalDemand) : 0,
+                        heliumInput);
                 }
 
             if (!Drives.TryGetValue(ship.Id, out var drive))
@@ -206,8 +186,9 @@ namespace WarpTen.Runtime
             if (!inWarp && drive.Phase == DrivePhase.Warping)
                 drive.Reset();
             double shipMass = ship.GetMassIncludingConnectedShips();
-            drive.Step(Tuning, dt, true, geometry.Blocker, shipMass, geometry.Strength(Tuning), flows[0], flows[1],
-                inWarp, canWarp, geometry.LeftCoils.Count, geometry.RightCoils.Count);
+            double maximumSpeed = WarpDragFlight.MaximumSpeed;
+            drive.Step(Tuning, maximumSpeed, dt, true, geometry.Blocker, shipMass, geometry.Strength(Tuning), flows[0], flows[1],
+                inWarp, canWarp, geometry.LeftCoils.Count, geometry.RightCoils.Count, fuel);
             if (!Entries.TryGetValue(ship.Id, out var entry))
                 Entries[ship.Id] = entry = new WarpEntryPolicy();
             // Part updates run after collider loading. Changing spaces here leaves those
@@ -230,16 +211,18 @@ namespace WarpTen.Runtime
                 if (WarpPositions.TryGetValue(ship.Id, out var previous) && previous.Space == ship.SpaceId)
                     measuredSpeed = moving.Position.DeltaDouble(previous.Position).Magnitude / dt;
                 WarpPositions[ship.Id] = (ship.SpaceId, moving.Position);
-                environmentCap = GetService<IWorldEnvironmentServerProvider>()
-                    .GetMaxWarpSpeedAtPosition(moving.Position);
+                environmentCap = WarpDragFlight.Ceiling(ship.Id, ship.SpaceId) ??
+                    GetService<IWorldEnvironmentServerProvider>().GetMaxWarpSpeedAtPosition(moving.Position);
             }
             else
+            {
                 WarpPositions.Remove(ship.Id);
+                WarpDragFlight.Forget(ship.Id);
+            }
 
             var optimalPairs = Max(1, Ceiling(drive.Recommended / Tuning.PairStrength));
             var optimalCoils = optimalPairs * 2;
             var coilTarget = $"Optimal coils (full field): {optimalCoils:F0} total ({optimalPairs:F0} per nacelle)";
-            var hasMatrix = CoreInventory.Read(coreInstance, out var matrixGrade);
             if (hasMatrix && optimalCoils * Tuning.CoilPlasmaPerSecond > matrixGrade.MaxPlasmaRate)
                 coilTarget += "\nFull coil flow exceeds one core's plasma capacity";
             var connectionStatus =
@@ -248,16 +231,17 @@ namespace WarpTen.Runtime
                 infusers.Select((p, i) =>
                     $"Infuser {p.Id}: {feeds[i].Coils} valid coils; {feeds[i].Issue ?? "coil chain ready"}"));
             var productionStatus = plasmaRate > 0
-                ? "Producing"
+                ? $"Producing from {fuelName}"
                 : !hasMatrix
                     ? "NO OUTPUT: install an Annihilation Matrix"
                     : totalDemand <= 0
                         ? "NO OUTPUT: no connected valid coil demand (check infuser diagnostics)"
-                        : Available(Fluid(ship.Id, corePart.Id, 2), Hydrogen) <= 0
-                            ? "NO OUTPUT: native hydrogen unavailable at core socket 2"
-                            : "NO OUTPUT: no usable hydrogen flow";
+                        : availableFuel <= 0
+                            ? "NO OUTPUT: Hydrogen or Helium unavailable at the fuel socket"
+                            : $"NO OUTPUT: no usable {fuelName} flow";
+            var conversion = heliumInput ? "Helium 1:10" : $"H2:plasma {matrixGrade.HydrogenPerPlasma:F0}:1";
             var matrixStatus = hasMatrix
-                ? $"Matrix {matrixGrade.Code} | H2:plasma {matrixGrade.HydrogenPerPlasma:F0}:1 | max {matrixGrade.MaxPlasmaRate:F1}/s ({matrixGrade.RatedCoils} coils)"
+                ? $"Matrix {matrixGrade.Code} | {conversion} | max {matrixGrade.MaxPlasmaRate:F1}/s ({matrixGrade.RatedCoils} coils)"
                 : "Matrix slot empty";
             var issues = new List<string>();
             if (geometry.Blocker != null)
@@ -299,31 +283,27 @@ namespace WarpTen.Runtime
             {
                 var localIssues = issues.Concat(infuserIssues.Select(issue =>
                     (issue.Index == i ? "This infuser: " : "Other infuser: ") + issue.Message));
-                Instance(ship.Id, infusers[i].Id)?.State.Set("status",
+                Instance(ship.Id, infusers[i].Id)?.SetStatus(
                     InfuserDiagnostics.Describe(optimalPairs, feeds[i].Coils, localIssues, boundsBlocked, progress,
                         advisory));
             }
 
             var status =
-                $"{matrixStatus}\n{coilTarget}\n{connectionStatus}\n{feedStatus}\n{productionStatus}\n{displayStatus} | pairs {geometry.Pairs.Count} | charge {drive.Timer:F1}/{Tuning.ChargeSeconds:F0}s\nField {drive.Strength:F2}/{drive.Recommended:F2} | target {drive.Speed:E2} / ceiling {drive.SpeedCeiling:E2} m/s | native {(inWarp ? "FTL" : "sublight")}\nMeasured FTL {measuredSpeed:E2} m/s | environment cap {environmentCap:E2} m/s\nH2 {hydrogenRate:F3}/s | output {plasmaRate:F2}/{totalDemand:F2} demand/s | nacelles {flows[0]:F2}/{(rates.Length > 0 ? rates[0] : 0):F2}, {flows[1]:F2}/{(rates.Length > 1 ? rates[1] : 0):F2}/s";
-            coreInstance.State.Set(new JObject
-            {
-                ["status"] = status,
-                ["charge"] = Min(drive.LeftCharge, drive.RightCharge),
-                ["plasmaOutput"] = plasmaRate,
-                ["plasmaDemand"] = totalDemand,
-                ["phase"] = drive.Phase.ToString(),
-                ["chargeRemaining"] = Max(0, Tuning.ChargeSeconds - drive.Timer)
-            });
+                $"{matrixStatus}\n{coilTarget}\n{connectionStatus}\n{feedStatus}\n{productionStatus}\n{displayStatus} | pairs {geometry.Pairs.Count} | charge {drive.Timer:F1}/{Tuning.ChargeSeconds:F0}s\nField {drive.Strength:F2}/{drive.Recommended:F2} | target {drive.Speed:E2} / ceiling {drive.SpeedCeiling:E2} m/s | native {(inWarp ? "FTL" : "sublight")}\nMeasured FTL {measuredSpeed:E2} m/s | environment cap {environmentCap:E2} m/s\n{fuelName} {fuelRate:F3}/s | output {plasmaRate:F2}/{totalDemand:F2} demand/s | nacelles {flows[0]:F2}/{(rates.Length > 0 ? rates[0] : 0):F2}, {flows[1]:F2}/{(rates.Length > 1 ? rates[1] : 0):F2}/s";
+            var coreCharge = Min(drive.LeftCharge, drive.RightCharge);
+            coreInstance.SetStatus(status);
+            coreInstance.SetCharge(coreCharge, drive.OperatingOnHelium);
+            coreInstance.SetCore(drive.Phase, Max(0, Tuning.ChargeSeconds - drive.Timer), plasmaRate, totalDemand);
             if (infusers.Length > 0)
-                PublishCharge(ship.Id, infusers[0].Id, drive.LeftCharge);
+                PublishCharge(ship.Id, infusers[0].Id, drive.LeftCharge, drive.OperatingOnHelium);
             if (infusers.Length > 1)
-                PublishCharge(ship.Id, infusers[1].Id, drive.RightCharge);
+                PublishCharge(ship.Id, infusers[1].Id, drive.RightCharge, drive.OperatingOnHelium);
             var coilCharges = geometry.LeftCoils.ToDictionary(p => p.Id, _ => drive.LeftCharge);
             foreach (var p in geometry.RightCoils)
                 coilCharges[p.Id] = drive.RightCharge;
             foreach (var p in ship.StatefulParts.Where(p => p.Settings.id == Content.CoilId))
-                PublishCharge(ship.Id, p.Id, coilCharges.TryGetValue(p.Id, out var charge) ? charge : 0);
+                PublishCharge(ship.Id, p.Id, coilCharges.TryGetValue(p.Id, out var charge) ? charge : 0,
+                    drive.OperatingOnHelium);
 
             JObject Infuser(int i, double? charge) => new JObject
             {
@@ -353,7 +333,9 @@ namespace WarpTen.Runtime
             };
             foreach (var core in cores)
             {
-                var installed = CoreInventory.Read(Instance(ship.Id, core.Id), out var grade);
+                if (core.Id != corePart.Id)
+                    PublishCharge(ship.Id, core.Id, 0, false);
+                var installed = CoreInventory.Read(core, out var grade);
                 var sample = new JObject
                 {
                     ["phase"] = drive.Phase.ToString(),
@@ -372,12 +354,15 @@ namespace WarpTen.Runtime
                     ["speedCurve"] = WarpSpeedPolicy.Curve,
                     ["speedCurveSharpness"] = WarpSpeedPolicy.Sharpness,
                     ["minimumFieldFraction"] = Tuning.MinimumFieldFraction,
-                    ["maximumSpeed"] = Tuning.MaximumSpeed,
+                    ["maximumSpeed"] = drive.MaximumForFuel(maximumSpeed),
+                    ["speedMultiplier"] = drive.SpeedMultiplier,
                     ["shipMass"] = shipMass,
                     ["fieldStrength"] = drive.Strength,
                     ["recommendedFieldStrength"] = drive.Recommended,
                     ["matchedPairs"] = geometry.Pairs.Count,
-                    ["hydrogenRate"] = hydrogenRate,
+                    ["fuelType"] = fuelType,
+                    ["hydrogenRate"] = heliumInput ? 0 : fuelRate,
+                    ["heliumPlasmaRate"] = heliumInput ? fuelRate : 0,
                     ["powerWatts"] = 0d,
                     ["plasmaOutput"] = plasmaRate,
                     ["plasmaDemand"] = totalDemand,
@@ -398,13 +383,13 @@ namespace WarpTen.Runtime
                 TelemetrySnapshots.Publish(ship.Id, core.Id, sample);
                 var engineering = TelemetrySnapshots.Read(ship.Id, core.Id);
                 engineering.Remove("sampleSequence");
-                Instance(ship.Id, core.Id)?.State.Set("engineering", engineering);
+                Instance(ship.Id, core.Id)?.SetEngineering(engineering);
             }
         }
 
         internal static void CompleteEntries()
         {
-            if (!StriderRegistry.WorldReady || PendingEntries.Count == 0)
+            if (!Content.WorldReady || PendingEntries.Count == 0)
                 return;
             var pending = PendingEntries.ToArray();
             PendingEntries.Clear();
@@ -439,8 +424,8 @@ namespace WarpTen.Runtime
             }
         }
 
-        private static void PublishCharge(uint ship, ushort part, double charge) =>
-            Instance(ship, part)?.State.Set("charge", charge);
+        private static void PublishCharge(uint ship, ushort part, double charge, bool helium = false) =>
+            Instance(ship, part)?.SetCharge(charge, helium);
 
         internal static WarpDriveState NewNative(WarpDriveStateType state, float timer)
         {
@@ -452,7 +437,7 @@ namespace WarpTen.Runtime
 
         public static bool OwnsWarp(TrackedShipServer ship)
         {
-            if (!StriderRegistry.WorldReady)
+            if (!Content.WorldReady)
                 return false;
             var spaces = GetService<ISpacesServerProvider>();
             return spaces.GetSpace(ship.SpaceId) is WarpSpace warp && warp.SourceShipId == ship.Id &&
@@ -460,20 +445,5 @@ namespace WarpTen.Runtime
                     ship.TryGetStatefulPart(warp.SourcePartId, out var part) && Content.IsCore(part));
         }
 
-        public static void ClientUpdate(PartInstance p, float dt)
-        {
-            NacelleDebug.Observe(p);
-            InfuserHover.Observe(p);
-            if (p.Ship is not TrackedShipClient ship || !ship.TryGetFloatingPartVisual(p.Id.PartId, out var visual))
-                return;
-            var charge = (float)p.State.Get<double>("charge");
-            foreach (var renderer in visual.GameObject.GetComponentsInChildren<Renderer>(true))
-            {
-                if (!renderer.gameObject.name.EndsWith("__charge.obj", StringComparison.Ordinal) &&
-                    !renderer.gameObject.name.EndsWith("__status.obj", StringComparison.Ordinal))
-                    continue;
-                ModelCatalog.PaintPower(renderer, charge);
-            }
-        }
     }
 }

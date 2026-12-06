@@ -1,326 +1,181 @@
-using System.Collections.Generic;
-using System.Linq;
 using System;
+using System.Linq;
 using Items.Model;
-using Newtonsoft.Json.Linq;
-using Players.Interface.Model;
-using Ships.Interface.Model.Parts.Common;
+using Research.Interface.Values;
 using Ships.Interface.Model.Parts;
-using Ships.Parts.Common;
-using StellarStriderLib;
-using UnityEngine;
+using Ships.Interface.Services;
+using StellarWorks.API;
+using StellarWorks.Content;
+using StellarWorks.Gameplay;
+using StellarWorks.Parts;
+using StellarWorks.Resources;
 using WarpTen.Runtime;
 using WarpTen.Simulation;
-using static HarmonyLib.AccessTools;
+using Quaternion = System.Numerics.Quaternion;
+using Vector3 = System.Numerics.Vector3;
+using UnityResources = UnityEngine.Resources;
 
 namespace WarpTen
 {
     internal static class Content
     {
         public const string ModId = "warpten";
-        public static ushort CoreId, InfuserId, CoilId, StraightId, CornerId, TeeId, SpacerId;
         public const uint HydrogenId = 106;
-        private const uint CopperItemId = 112, StellarShardItemId = 103;
-        private const ushort ChemicalPropulsionId = 20;
+        public const byte FuelSocket = 0;
+        public const byte TelemetrySocket = 1;
         private const ushort FluidPumpId = 57;
+        private static readonly ContentId PlasmaJoint = Key("plasma");
+        private static readonly ContentId NacelleJoint = Key("nacelle");
+        private static readonly Quaternion Rear = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI);
+        public static ushort CoreId, InfuserId, CoilId, StraightId, CornerId, TeeId, SpacerId;
+        public static uint HeliumId { get; private set; }
+        public static ModContext Mod { get; private set; }
+        public static bool WorldReady => CoreId != 0 && Mod.World.Current?.State == WorldState.Loaded;
+
+        internal static ContentId Key(string id) => new(ModId, id);
 
         public static bool IsConduit(ushort id) =>
             StraightId != 0 && (id == StraightId || id == CornerId || id == TeeId || id == SpacerId);
 
-        public static PlasmaPartKind ConduitKind(ushort id) => id == StraightId
-            ? PlasmaPartKind.Straight
-            : id == CornerId
-                ? PlasmaPartKind.Corner
-                : id == SpacerId
-                    ? PlasmaPartKind.Spacer
-                    : PlasmaPartKind.Tee;
+        public static bool IsCore(StatefulPart part) => CoreId != 0 && part.Settings.id == CoreId;
 
-        public static bool IsCore(StatefulPart p) => CoreId != 0 && p.Settings.id == CoreId;
-
-        public static void Register(ModRegistry registry)
+        internal static void Register(ModContext mod)
         {
-            registry.RegisterLoadingWallpaper(new LoadingWallpaperDefinition
-                { Id = "tunnel", TextureResource = "WarpTen.Wallpapers.tunnel.png" });
-            MatrixItems.Register(registry);
-            registry.RegisterCategory(new CategoryDefinition { Id = "warp", Name = "Warp10", SortOrder = 110 });
+            Mod = mod;
+            MatrixItems.Register(mod);
+            mod.BuildCategories.Register(new CategoryDefinition(Key("warp"), "Warp10") { Order = 110 });
+            mod.Components.Register("drive_state", _ => new WarpPartState());
+            mod.Components.Register("drive_visual", _ => new WarpPartVisual(), new ComponentOptions { Role = ComponentRole.Visual });
             foreach (var part in PartCatalog.Parts)
-                RegisterPart(registry, part.Id, part.Name, part.Donor,
-                    new Vector3(part.Width, part.Height, part.Length), part.Mass, NativeSockets(part.Id));
-            registry.RegisterResearchTree(new ResearchTreeDefinition
             {
-                Id = "prototype",
-                Nodes = new[]
+                var size = new Vector3(part.Width, part.Height, part.Length);
+                var builder = mod.Parts.Create(part.Id).WithName(part.Name).WithDescription(Description(part.Id))
+                    .WithCategory("warp").WithModel("models/" + part.Id + ".glb").WithSize(size).WithMass(part.Mass)
+                    .AddComponent<WarpPartState>().AddComponent<WarpPartVisual>();
+                foreach (var cost in Costs(part.Id))
+                    builder.WithCost(cost.Item, cost.Quantity);
+                foreach (var box in ModelCatalog.Physics(part.Id, size))
+                    builder.WithCollider(box);
+                ConfigurePlacement(builder, part.Id);
+                if (part.Id == "core")
                 {
-                    new ResearchNodeDefinition
-                    {
-                        Id = "prototype", Name = "Interstellar Travel", AvailableInDemo = true,
-                        Prerequisites = new[] { ResearchRef.Native(ChemicalPropulsionId) },
-                        Costs = Recipe(80, 60, shards: 20),
-                        UnlockedParts = PartCatalog.Parts.Select(part => PartRef.Mod(ModId + ":" + part.Id))
-                            .Concat(new[] { PartRef.Native(FluidPumpId) }).ToArray()
-                    }
+                    var yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2);
+                    builder.WithNativeStorage()
+                        .WithSocket(new SocketDefinition("fuel", SocketKind.Fluid, new Vector3(-1.5f, .07f, .125f),
+                            FuelSocket, yaw) { Label = "Fuel In" });
+                    if (OptionalPeripheral.Enabled)
+                        builder.WithSocket(new SocketDefinition("telemetry", SocketKind.Signal, new Vector3(-1.5f, .07f, -.375f),
+                            TelemetrySocket, yaw) { Label = "Peripheral", CreateFluidBufferOnContact = false });
                 }
+                builder.Register();
+            }
+
+            mod.Research.Register(new ResearchDefinition(Key("prototype"), "Interstellar Travel")
+            {
+                Prerequisites = new[] { new ContentId("native", "20") },
+                Costs = Recipe(80, 60, shards: 20),
+                UnlocksParts = PartCatalog.Parts.Select(part => Key(part.Id)).ToArray()
             });
         }
 
+        private static string Description(string part) => part switch
+        {
+            "core" => "Converts Hydrogen or Helium into warp plasma. Install an Annihilation Matrix and connect the core to both infusers.",
+            "infuser" => "Feeds a row of warp coils. Place two infusers side by side, connect them to the core, and build matching coil rows behind them.",
+            "coil" => "Generates the warp field. Aim at an infuser or coil to extend its nacelle with an aligned coil.",
+            "conduit_straight" => "Carries warp plasma between the core and infusers.",
+            "conduit_corner" => "Turns a plasma line. Scroll during placement to choose the direction.",
+            "conduit_tee" => "Splits a plasma line. Scroll during placement to position the branch.",
+            "conduit_spacer" => "A quarter-metre conduit for closing small gaps.",
+            _ => throw new ArgumentOutOfRangeException(nameof(part))
+        };
+
         private static ItemCost[] Recipe(int iron, int copper, int glass = 0, int shards = 0)
         {
-            var costs = new List<ItemCost>
+            var costs = new System.Collections.Generic.List<ItemCost>
             {
-                new()
-                {
-                    Item = ItemRef.Native(ItemsConstants.IronItemId),
-                    Quantity = iron
-                },
-                new()
-                {
-                    Item = ItemRef.Native(CopperItemId),
-                    Quantity = copper
-                }
+                new(Item.Native.Iron, iron),
+                new(Item.Native.Copper, copper)
             };
-            if (glass > 0)
-                costs.Add(new ItemCost { Item = ItemRef.Native(ItemsConstants.GlassItemId), Quantity = glass });
-            if (shards > 0)
-                costs.Add(new ItemCost { Item = ItemRef.Native(StellarShardItemId), Quantity = shards });
+            if (glass > 0) costs.Add(new ItemCost(Item.Native.Glass, glass));
+            if (shards > 0) costs.Add(new ItemCost(Item.Native.StellarShard, shards));
             return costs.ToArray();
         }
 
-        private static ItemCost[] CostsForPart(string id) => id switch
+        private static ItemCost[] Costs(string part) => part switch
         {
             "core" => Recipe(60, 80, 30, 20),
             "infuser" => Recipe(40, 60, shards: 10),
             "coil" => Recipe(15, 30, shards: 5),
-            _ when id.StartsWith("conduit_", StringComparison.Ordinal) => Recipe(2, 2, 2),
-            _ => throw new ArgumentException("Unknown Warp10 part: " + id)
+            _ => Recipe(2, 2, 2)
         };
 
-        private static SocketDefinition Socket(byte id, CableType type, float x, float y, float z, float yaw) =>
-            new SocketDefinition
-            {
-                Id = id,
-                Type = type,
-                Position = new Vector3(x, y, z),
-                Rotation = new Vector3(0, yaw, 0)
-            };
-
-        private static SocketDefinition[] NativeSockets(string part)
+        private static void ConfigurePlacement(PartBuilder builder, string part)
         {
-            if (part == "core")
+            if (part == "coil")
             {
-                var sockets = new[]
-                {
-                    Socket(2, CableType.Fluid, -1.5f, .07f, .125f, 90)
-                };
-                return OptionalPeripheral.Enabled
-                    ? sockets.Concat(new[] { Socket(4, CableType.Signal, -1.5f, .07f, -.375f, 90) }).ToArray()
-                    : sockets;
+                builder.WithPlacement(PlacementSurface.Jigsaw)
+                    .WithJigsawNode(new JigsawEndpointDefinition(NacelleJoint, new Vector3(0, NacelleLayout.Height / 2, NacelleLayout.CoilLength / 2)))
+                    .WithJigsawPoint(NacelleRear(NacelleLayout.CoilLength));
+                return;
             }
 
-            return Array.Empty<SocketDefinition>();
-        }
-
-        private static void RegisterPart(ModRegistry r, string id, string name, string donor, Vector3 size, float mass,
-            SocketDefinition[] sockets)
-        {
-            r.RegisterPart(new PartDefinition
+            var kind = part switch
             {
-                Id = id,
-                Name = name,
-                Donor = donor,
-                Category = "warp",
-                Size = size,
-                Mass = mass,
-                Description = id switch
-                {
-                    "core" =>
-                        "Converts hydrogen into plasma for your warp drive. Install an Annihilation Matrix and connect the core to both infusers. Higher-grade matrices provide more plasma.",
-                    "infuser" =>
-                        "Feeds plasma into a row of warp coils. Place two infusers side by side, connect them to the core, and build matching rows of coils behind them.",
-                    "coil" =>
-                        "Generates the warp field. Add matching coils behind both infusers to support heavier ships and reach higher speeds. Coils snap into place when aimed at an infuser or another coil.",
-                    "conduit_straight" =>
-                        "Carries plasma between your warp core and infusers. Connect straight sections to build a plasma line.",
-                    "conduit_corner" =>
-                        "Turns a plasma line around a corner. Scroll while placing it to choose the direction.",
-                    "conduit_tee" =>
-                        "Splits a plasma line so one core can feed both infusers. Scroll while placing it to position the branch.",
-                    "conduit_spacer" =>
-                        "A quarter-metre plasma conduit for closing small gaps. Stack spacers to line up your connections.",
-                    _ => throw new ArgumentException("Unknown Warp10 part: " + id)
-                },
-                BuildingCost = CostsForPart(id),
-                Sockets = sockets,
-                PhysicsShapes = ModelCatalog.Physics(id, size),
-                InteractionShapes = id == "core"
-                    ? new[]
-                    {
-                        new InteractionShapeDefinition
-                        {
-                            Boxes = new[]
-                            {
-                                new BoxShape
-                                    { Center = new Vector3(0, size.y / 2, 0), Size = size + Vector3.one * .02f }
-                            }
-                        }
-                    }
-                    : null,
-                Models = ModelCatalog.Meshes(id),
-                ConfigureMesh = ModelCatalog.Configure,
-                Configure = context =>
-                {
-                    if (id.StartsWith("conduit_", StringComparison.Ordinal))
-                        foreach (var interaction in context.Prefab.GetComponentsInChildren<PartInteraction>(true))
-                        {
-                            Field(typeof(PartInteraction), "isActive").SetValue(interaction, false);
-                            Field(typeof(PartInteraction), "interactions")
-                                .SetValue(interaction, new List<PartInteractionConfig>());
-                        }
-
-                    if (id == "core")
-                    {
-                        context.Settings.internalStateClass = "StorageState";
-                        context.Settings.customCreationClass = null;
-                    }
-
-                    if (id == "core" && OptionalPeripheral.Enabled)
-                        foreach (var socket in context.Prefab.GetComponentsInChildren<SocketObject>(true))
-                            if (socket.Id == 4)
-                                OptionalPeripheral.ConfigureSocket(socket);
-                },
-                State = id == "core" ? CoreStateDefinition() : StateDefinition(),
-                Callbacks = new PartCallbacks
-                {
-                    Spawned = DriveRuntime.Add,
-                    Removed = DriveRuntime.Remove,
-                    ClientUpdate = DriveRuntime.ClientUpdate
-                }
-            });
-        }
-
-        private static PartStateDefinition CoreStateDefinition()
-        {
-            var definition = StateDefinition();
-            var validate = definition.Validate;
-            definition.Version = 4;
-            definition.Migrate = (version, fields) =>
-            {
-                if (version != 1 && version != 2 && version != 3)
-                    throw new ArgumentException("Unsupported Warp Core state version.");
-                fields.Remove("plasma");
-                fields.Remove("matrixItem");
-                fields.Remove("matrixLife");
-                return fields;
+                "core" => PlasmaPartKind.Core,
+                "infuser" => PlasmaPartKind.Infuser,
+                "conduit_straight" => PlasmaPartKind.Straight,
+                "conduit_corner" => PlasmaPartKind.Corner,
+                "conduit_tee" => PlasmaPartKind.Tee,
+                "conduit_spacer" => PlasmaPartKind.Spacer,
+                _ => throw new ArgumentOutOfRangeException(nameof(part))
             };
-            definition.Fields = definition.Fields.Concat(new[]
+            var conduit = PlasmaNetwork.IsConduit(kind);
+            builder.WithPlacement(conduit ? PlacementSurface.Jigsaw : PlacementSurface.Floor);
+            foreach (var port in PlasmaNetwork.Ports(kind))
             {
-                new PartStateField { Name = "phase", Default = new JValue("Offline"), Saved = false },
-                new PartStateField { Name = "chargeRemaining", Default = new JValue(0d), Saved = false },
-                new PartStateField { Name = "engineering", Default = new JObject(), Saved = false }
-            }).ToArray();
-            definition.Validate = fields =>
-            {
-                validate(fields);
-                var remaining = (double)fields["chargeRemaining"];
-                if (!Tuning.Finite(remaining) || remaining < 0)
-                    throw new ArgumentException("Invalid Warp Core charging state.");
-            };
-            return definition;
-        }
-
-        private static PartStateDefinition StateDefinition() => new PartStateDefinition
-        {
-            Version = 2,
-            Migrate = MigrateFields,
-            Fields = new[]
-            {
-                new PartStateField
-                {
-                    Name = "enabled",
-                    Default = new JValue(true)
-                },
-                new PartStateField
-                {
-                    Name = "plasmaOutput",
-                    Default = new JValue(0d),
-                    Saved = false
-                },
-                new PartStateField
-                {
-                    Name = "plasmaDemand",
-                    Default = new JValue(0d),
-                    Saved = false
-                },
-                new PartStateField
-                {
-                    Name = "plasmaDelivered",
-                    Default = new JValue(0d),
-                    Saved = false
-                },
-                new PartStateField
-                {
-                    Name = "plasmaConnected",
-                    Default = new JValue(false),
-                    Saved = false
-                },
-                new PartStateField
-                {
-                    Name = "charge",
-                    Default = new JValue(0d),
-                    Saved = false
-                },
-                new PartStateField
-                {
-                    Name = "status",
-                    Default = new JValue("Offline"),
-                    Saved = false
-                }
-            },
-            Validate = fields =>
-            {
-                foreach (var name in new[]
-                         {
-                             "charge",
-                             "plasmaOutput",
-                             "plasmaDemand",
-                             "plasmaDelivered"
-                         }
-                        )
-                {
-                    var value = (double)fields[name];
-                    if (!Tuning.Finite(value) || value < 0 || name == "charge" && value > 1)
-                        throw new ArgumentException("Invalid WarpTen rate or charge state.");
-                }
+                var yaw = MathF.Atan2(port.Normal.X, port.Normal.Z);
+                var flange = new JigsawEndpointDefinition(PlasmaJoint, port.Position, Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw));
+                builder.WithJigsawPoint(flange);
+                if (conduit) builder.WithJigsawNode(flange);
             }
-        };
-
-        private static JObject MigrateFields(int version, JObject fields)
-        {
-            if (version != 1)
-                throw new ArgumentException("Unsupported WarpTen state version.");
-            fields.Remove("plasma");
-            return fields;
+            if (kind == PlasmaPartKind.Infuser) builder.WithJigsawPoint(NacelleRear(NacelleLayout.InfuserLength));
         }
+
+        private static JigsawEndpointDefinition NacelleRear(float length) =>
+            new(NacelleJoint, new Vector3(0, NacelleLayout.Height / 2, -length / 2), Rear)
+            {
+                ForcedRollDegrees = 0f,
+                ExtendChainOnAim = true
+            };
 
         public static void Bind()
         {
-            MatrixItems.Bind();
-            if (!StriderRegistry.TryGetItem(ItemRef.Native(HydrogenId), out var hydrogen) ||
-                hydrogen.itemName != "Hydrogen" || !hydrogen.isFluid)
-                throw new InvalidOperationException("Native Hydrogen (item 106) is unavailable or incompatible.");
-            if (!StriderRegistry.TryGetNumericId(PartRef.Mod("warpten:core"), out CoreId) ||
-                !StriderRegistry.TryGetNumericId(PartRef.Mod("warpten:infuser"), out InfuserId) ||
-                !StriderRegistry.TryGetNumericId(PartRef.Mod("warpten:coil"), out CoilId) ||
-                !StriderRegistry.TryGetNumericId(PartRef.Mod("warpten:conduit_straight"), out StraightId) ||
-                !StriderRegistry.TryGetNumericId(PartRef.Mod("warpten:conduit_corner"), out CornerId) ||
-                !StriderRegistry.TryGetNumericId(PartRef.Mod("warpten:conduit_tee"), out TeeId) ||
-                !StriderRegistry.TryGetNumericId(PartRef.Mod("warpten:conduit_spacer"), out SpacerId))
-                throw new InvalidOperationException("WarpTen IDs unavailable.");
+            var parts = new PartSettingsProvider().GetAllPartSettings();
+            ushort PartId(string key) => parts.Single(part => part != null && part.name == Key(key).ToString()).id;
+            var items = UnityResources.FindObjectsOfTypeAll<ItemSettings>();
+            MatrixItems.Bind(items);
+            HeliumId = items.Single(item => item.name == BuiltInFluidIds.Helium.ToString() && item.isFluid).id;
+
+            var technology = UnityResources.FindObjectsOfTypeAll<ResearchSettings>()
+                .Single(research => research.name == Key("prototype").ToString());
+            var pump = parts.Single(part => part != null && part.id == FluidPumpId);
+            technology.unlockedParts = technology.unlockedParts.Append(pump).Distinct().ToArray();
+
+            InfuserId = PartId("infuser");
+            CoilId = PartId("coil");
+            StraightId = PartId("conduit_straight");
+            CornerId = PartId("conduit_corner");
+            TeeId = PartId("conduit_tee");
+            SpacerId = PartId("conduit_spacer");
+            CoreId = PartId("core");
         }
 
         public static void Clear()
         {
-            MatrixItems.Unload();
             CoreId = InfuserId = CoilId = StraightId = CornerId = TeeId = SpacerId = 0;
+            HeliumId = 0;
+            MatrixItems.Unload();
         }
     }
 }

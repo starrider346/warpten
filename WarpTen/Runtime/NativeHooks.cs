@@ -23,9 +23,7 @@ namespace WarpTen.Runtime
     {
         public static void Install(HarmonyEngine harmony)
         {
-            CoreSocketVisuals.Install(harmony);
             CoreInventory.Install(harmony);
-            MatrixItemMigration.Install(harmony);
             WarpRotationLimit.Install(harmony);
             Patch(harmony, typeof(TrackedShipServer), "UpdateParts", nameof(Complete), false);
             Patch(harmony, typeof(WarpSpacesServerUpdater), "UpdateWarpSpaces", nameof(CompleteEntries), false);
@@ -35,19 +33,18 @@ namespace WarpTen.Runtime
             var hover = typeof(ShipInteractionHoverToggler);
             Patch(harmony, hover, "HoverEnter", nameof(HighlightModel), true);
             Patch(harmony, hover, "HoverLeave", nameof(HighlightModel), true);
+            WarpDragFlight.Install(harmony);
         }
 
         private static void HighlightModel(PartContext __0, ref string __1,
             ShipsClientTracker ____ships)
         {
-            if (!____ships.TryGetShipVisuals(__0.ShipId, out var ship) ||
-                !ship.TryGetFloatingPartVisual(__0.PartId, out var visual))
-                return;
-            var root = visual.GameObject;
-            if (root.GetComponentsInChildren<MeshFilter>(true).Any(filter =>
-                    filter.sharedMesh != null &&
-                    filter.sharedMesh.name.StartsWith("WarpTen.Models.", StringComparison.Ordinal)))
-                __1 = root.name;
+            if (____ships.TryGetStatefulPart(__0, out var part) &&
+                (Content.IsCore(part) || part.Settings.id == Content.InfuserId || part.Settings.id == Content.CoilId ||
+                    Content.IsConduit(part.Settings.id)) &&
+                ____ships.TryGetShipVisuals(__0.ShipId, out var ship) &&
+                ship.TryGetFloatingPartVisual(__0.PartId, out var visual))
+                __1 = visual.GameObject.name;
         }
 
         private static void Patch(HarmonyEngine h, Type type, string name, string handler, bool prefix)
@@ -90,7 +87,7 @@ namespace WarpTen.Runtime
                 !____ship.TryGetStatefulPart(__0.SourcePartId, out var core) || !Content.IsCore(core))
                 return true;
             __result = ____ship.Rotation * (NacelleGeometry.Find(____ship).FrameRotation * Vector3.forward) *
-                       (float)drive.Speed;
+                       (float)drive.SpeedAtMaximum(DriveRuntime.Tuning, WarpDragFlight.MaximumSpeed);
             return false;
         }
 
@@ -100,6 +97,7 @@ namespace WarpTen.Runtime
                 return true;
             if (DriveRuntime.TryGet(____ship.Id, out var drive) && drive.WantsWarp)
                 return true;
+            WarpDragFlight.Forget(____ship.Id);
             __instance.ExitWarp();
             return false;
         }

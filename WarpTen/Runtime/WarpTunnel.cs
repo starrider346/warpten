@@ -6,7 +6,6 @@ using Players.Interface.Services;
 using Ships.Services;
 using Ships.Visuals.VisualEffects;
 using Ships;
-using StellarStriderLib;
 using UnityEngine.Rendering;
 using UnityEngine;
 using WarpTen.Simulation;
@@ -154,7 +153,7 @@ namespace WarpTen.Runtime
 
         public static void LateUpdate()
         {
-            if (!StriderRegistry.WorldReady)
+            if (!Content.WorldReady)
             {
                 if (shell != null || Bubbles.Count != 0)
                     Clear();

@@ -221,7 +221,11 @@ namespace WarpTen.Runtime
                 yield break;
             else if (!Templates.TryGetValue(prefab, out templates))
             {
-                templates = Capture(prefab);
+                var prefix = Content.ModId + ":";
+                templates = settings.name.StartsWith(prefix, StringComparison.Ordinal) &&
+                    Content.Mod.Content.Parts.TryGetValue(Content.Key(settings.name.Substring(prefix.Length)), out var part)
+                    ? part.Colliders.Select(box => new SolidBox(box.Center, box.Size / 2, NRotation.Identity)).ToArray()
+                    : Capture(prefab);
                 if (templates.Length == 0)
                 {
                     var bounds = settings.Bounds;

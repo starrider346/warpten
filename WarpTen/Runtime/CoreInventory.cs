@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System;
@@ -8,14 +7,15 @@ using Items.Model;
 using Players.Interface.Model;
 using Players.Inventory;
 using Players.Network;
-using Ships.Cables;
 using Ships.Interface.Model.Parts.Common;
 using Ships.Interface.Model.Parts.State;
 using Ships.Interface.Model.Parts.StateTypes;
 using Ships.Interface.Model.Parts;
+using NativePartContext = Ships.Interface.Model.Parts.PartContext;
 using Ships.Services;
 using Ships;
-using StellarStriderLib;
+using StellarWorks.Parts;
+using ManagedPart = StellarWorks.Parts.PartContext;
 using UI.Inventory;
 using WarpTen.Simulation;
 using static Core.Services.ServiceLocator;
@@ -26,7 +26,6 @@ namespace WarpTen.Runtime
 {
     internal static class CoreInventory
     {
-        private static readonly Dictionary<PartContext, PartInstance> Server = new(), Client = new();
         private static readonly PropertyInfo SlotsProperty = typeof(StorageState).GetProperty("InventorySlots");
 
         private static readonly FieldInfo ProviderPlayer =
@@ -122,49 +121,30 @@ namespace WarpTen.Runtime
         private static void WriteNativeStorage(ref IStatefulPartState __1) => __1 = NativeStorage(__1);
         private static void ReadNativeStorage(ref IStatefulPartState __0) => __0 = NativeStorage(__0);
 
-        public static void Add(PartInstance part)
+        internal static void EnsureSingleSlot(TrackedShipServer ship, StatefulPart part)
         {
-            if (!Content.IsCore(part.Part))
-                return;
-            (part.IsServer ? Server : Client)[part.Id] = part;
-            if (!part.IsServer || part.Ship is not TrackedShipServer ship)
-                return;
-            if (!Single(part.Part.State as StorageState))
-            {
-                var old = part.Part.State as StorageState;
-                if (old != null && Slots(old).Skip(1).Any(s => s.HasItem))
-                    throw new InvalidOperationException("Warp Core has unexpected extra inventory contents.");
-                ship.UpdatePartState(part.Id.PartId, Storage(old?.GetSlot(0) ?? default, old?.IsInUse ?? false));
-            }
+            var old = part.State as StorageState;
+            if (Single(old)) return;
+            if (old != null && Slots(old).Skip(1).Any(slot => slot.HasItem))
+                throw new InvalidOperationException("Warp Core has unexpected extra inventory contents.");
+            ship.UpdatePartState(part.Id, Storage(old?.GetSlot(0) ?? default, old?.IsInUse ?? false));
         }
 
-        public static void Remove(PartInstance part)
-        {
-            (part.IsServer ? Server : Client).Remove(part.Id);
-        }
-
-        public static void Clear()
-        {
-            Server.Clear();
-            Client.Clear();
-        }
-
-        public static bool Read(PartInstance part, out MatrixGrade grade)
+        public static bool Read(StatefulPart part, out MatrixGrade grade)
         {
             grade = default;
-            if (part?.Part.State is not IStoragePart inventory || !Content.IsCore(part.Part) || inventory.SlotCount < 1)
-                return false;
-            if (part.IsServer && inventory.SlotCount != 1)
+            if (part?.State is not IStoragePart inventory || !Content.IsCore(part) || inventory.SlotCount < 1)
                 return false;
             var slot = inventory.GetSlot(0);
             return slot.HasItem && slot.Quantity == 1 && MatrixItems.TryGet(slot.ItemId, out grade);
         }
 
-        private static PartInstance OpenCore(PlayerNetworkState state)
+        private static StatefulPart OpenCore(PlayerNetworkState state)
         {
             var player = state.ServerState;
             return player.Type == PlayerStateType.InteractingWithChest &&
-                   Server.TryGetValue(new PartContext(player.EntityId, player.PartId), out var part) && part.IsActive
+                   GetService<ShipsServerTracker>()?.TryGetTrackedShip(player.EntityId, out var ship) == true &&
+                   ship.TryGetStatefulPart(player.PartId, out var part) && Content.IsCore(part)
                 ? part
                 : null;
         }
@@ -183,12 +163,12 @@ namespace WarpTen.Runtime
         private static bool ValidateSlot(TrackedShipServer __instance, ushort __0, byte __1, InventorySlot __2) =>
             !__instance.TryGetStatefulPart(__0, out var part) || !Content.IsCore(part) || __1 == 0 && Valid(__2);
 
-        private static bool TrySlot(PlayerNetworkState player, PartInstance core, ItemSlotId id, out InventorySlot slot)
+        private static bool TrySlot(PlayerNetworkState player, StatefulPart core, ItemSlotId id, out InventorySlot slot)
         {
             slot = default;
             if (id.Type == InventoryType.Chest)
             {
-                if (id.SlotId != 0 || core.Part.State is not IStoragePart storage)
+                if (id.SlotId != 0 || core.State is not IStoragePart storage)
                     return false;
                 slot = storage.GetSlot(0);
                 return true;
@@ -230,7 +210,7 @@ namespace WarpTen.Runtime
             }
             else if (source.HasItem && MatrixItems.Contains(source.ItemId))
             {
-                var installed = ((IStoragePart)core.Part.State).GetSlot(0);
+                var installed = ((IStoragePart)core.State).GetSlot(0);
                 if (installed.HasItem &&
                     !____playerState.Inventory.Concat(____playerState.Toolbar).Any(s => !s.HasItem))
                     return false;
@@ -258,17 +238,12 @@ namespace WarpTen.Runtime
         {
             if (___source != InventoryType.Chest || ____slots == null)
                 return true;
-            var player = ____inventoryProvider is StorageInventoryProvider provider
-                ? ProviderPlayer.GetValue(provider) as IPlayerStateClientRead
-                : null;
-            PartInstance core = null;
-            if (player?.ClientState.Type == PlayerStateType.InteractingWithChest)
-                Client.TryGetValue(new PartContext(player.ClientState.EntityId, player.ClientState.PartId), out core);
+            var core = PlayerChest(____inventoryProvider) is { } address ? ClientNative(address) : null;
             for (var i = 0; i < ____slots.Length; i++)
                 ____slots[i].gameObject.SetActive(core == null || i == 0);
             if (core == null)
                 return true;
-            ____slots[0].UpdateSlot(core.Part.State is IStoragePart storage ? storage.GetSlot(0) : default);
+            ____slots[0].UpdateSlot(core.State is IStoragePart storage ? storage.GetSlot(0) : default);
             return false;
         }
 
@@ -280,36 +255,36 @@ namespace WarpTen.Runtime
                         slot.gameObject.SetActive(true);
         }
 
-        internal static PartInstance ClientCore(IGenericInventoryProvider provider)
+        private static NativePartContext? PlayerChest(IGenericInventoryProvider provider)
         {
             var player = provider is StorageInventoryProvider storage
                 ? ProviderPlayer.GetValue(storage) as IPlayerStateClientRead
                 : null;
-            if (player?.ClientState.Type != PlayerStateType.InteractingWithChest)
-                return null;
-            return Client.TryGetValue(new PartContext(player.ClientState.EntityId, player.ClientState.PartId),
-                out var core) && core.IsActive
-                ? core
-                : null;
+            return player?.ClientState.Type == PlayerStateType.InteractingWithChest
+                ? new NativePartContext(player.ClientState.EntityId, player.ClientState.PartId) : null;
         }
+
+        internal static ManagedPart ClientCore(IGenericInventoryProvider provider)
+        {
+            if (PlayerChest(provider) is not { } address || ClientNative(address) == null) return null;
+            return Content.Mod.World.FindNativePart(address.ShipId, address.PartId, ComponentRole.Visual);
+        }
+
+        internal static StatefulPart ClientNative(ManagedPart part) =>
+            part.NativeAddress is { } address ? ClientNative(new NativePartContext(address.ShipId, address.PartId)) : null;
+
+        private static StatefulPart ClientNative(NativePartContext address) =>
+            GetService<ShipsClientTracker>()?.TryGetStatefulPart(address, out var part) == true && Content.IsCore(part)
+                ? part : null;
 
         public static bool TryCharging(uint ship, ushort part, out float remaining)
         {
             remaining = 0;
-            if (!Client.TryGetValue(new PartContext(ship, part), out var core))
+            var core = Content.Mod.World.FindNativePart(ship, part, ComponentRole.Visual);
+            if (core?.Replicated<DrivePhase>(WarpPartState.Id, "phase") is not (DrivePhase.Charging or DrivePhase.Ready))
                 return false;
-            var phase = core.State.Get<string>("phase");
-            if (phase != "Charging" && phase != "Ready")
-                return false;
-            remaining = (float)core.State.Get<double>("chargeRemaining");
+            remaining = (float)core.Replicated<double>(WarpPartState.Id, "chargeRemaining");
             return Tuning.Finite(remaining) && remaining >= 0;
-        }
-
-        public static void RetirePower(uint ship, ushort part)
-        {
-            var cables = GetService<CablesServerTracker>();
-            if (cables != null && cables.TryGetCableId(new EntityPartSocket(ship, part, 1), out uint cable))
-                cables.DeleteCable(cable);
         }
     }
 }

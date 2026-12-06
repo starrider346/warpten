@@ -51,7 +51,11 @@ namespace WarpTen.Simulation
 
     public sealed class DriveSimulation
     {
+        private const double HeliumSpeedMultiplier = 4;
         private double lastSupply;
+        private double speedSupply;
+        private double ratedMaximumSpeed;
+        private double fullFieldFraction;
         public double Timer { get; private set; }
         public double LeftCharge { get; private set; }
         public double RightCharge { get; private set; }
@@ -63,9 +67,21 @@ namespace WarpTen.Simulation
         public DrivePhase Phase { get; private set; }
         public string Status { get; private set; } = "Offline";
         public bool WantsWarp => Phase == DrivePhase.Ready || Phase == DrivePhase.Warping;
+        internal bool OperatingOnHelium { get; private set; }
+        internal double SpeedMultiplier => OperatingOnHelium ? HeliumSpeedMultiplier : 1;
 
         public void Step(Tuning t, double dt, bool enabled, string blocker, double mass, double rawStrength,
-            double leftFlow, double rightFlow, bool inWarp, bool canWarp, int leftCoils = 5, int rightCoils = 5)
+            double leftFlow, double rightFlow, bool inWarp, bool canWarp, int leftCoils = 5, int rightCoils = 5) =>
+            Step(t, t.MaximumSpeed, dt, enabled, blocker, mass, rawStrength, leftFlow, rightFlow,
+                inWarp, canWarp, leftCoils, rightCoils);
+
+        internal void Step(Tuning t, double maximumSpeed, double dt, bool enabled, string blocker, double mass, double rawStrength,
+            double leftFlow, double rightFlow, bool inWarp, bool canWarp, int leftCoils = 5, int rightCoils = 5) =>
+            Step(t, maximumSpeed, dt, enabled, blocker, mass, rawStrength, leftFlow, rightFlow,
+                inWarp, canWarp, leftCoils, rightCoils, DriveFuel.Hydrogen);
+
+        internal void Step(Tuning t, double maximumSpeed, double dt, bool enabled, string blocker, double mass, double rawStrength,
+            double leftFlow, double rightFlow, bool inWarp, bool canWarp, int leftCoils, int rightCoils, DriveFuel fuel)
         {
             if (!Tuning.Finite(dt) || dt <= 0)
                 return;
@@ -76,7 +92,7 @@ namespace WarpTen.Simulation
                            WarpSpeedPolicy.Sustained(right, t.MinimumFlowFraction);
             if (!enabled || blocker != null)
             {
-                Timer = LeftCharge = RightCharge = Speed = Strength = SpeedCeiling = FullChargeSpeedCeiling = 0;
+                Reset();
                 Phase = enabled ? DrivePhase.Blocked : DrivePhase.Offline;
                 Status = blocker ?? "Disabled";
                 return;
@@ -102,20 +118,24 @@ namespace WarpTen.Simulation
             }
 
             Strength = rawStrength * Min(LeftCharge, RightCharge);
-            FullChargeSpeedCeiling = t.MaximumSpeed * Tuning.Clamp(rawStrength / Recommended);
-            SpeedCeiling = t.MaximumSpeed * Tuning.Clamp(Strength / Recommended);
+            ratedMaximumSpeed = maximumSpeed;
+            fullFieldFraction = Tuning.Clamp(rawStrength / Recommended);
+            if (supplied || !inWarp)
+                OperatingOnHelium = supplied && fuel == DriveFuel.HeliumPlasma;
+            var fuelMaximum = MaximumForFuel(maximumSpeed);
+            FullChargeSpeedCeiling = fuelMaximum * fullFieldFraction;
+            SpeedCeiling = fuelMaximum * Tuning.Clamp(Strength / Recommended);
             if (supplied)
                 lastSupply = Min(left, right);
-            var supply = inWarp && !supplied
+            speedSupply = inWarp && !supplied
                 ? Min(lastSupply, Min(LeftCharge, RightCharge))
                 : Min(left, right);
-            Speed = FullChargeSpeedCeiling > 0
-                ? WarpSpeedPolicy.FromFlow(FullChargeSpeedCeiling, supply, t.MinimumFlowFraction) *
-                  (SpeedCeiling / FullChargeSpeedCeiling)
-                : 0;
+            Speed = EvaluateSpeed(t, maximumSpeed);
             if ((inWarp || Timer >= t.ChargeSeconds) && Speed < WarpSpeedPolicy.MinimumSpeed)
             {
                 Timer = LeftCharge = RightCharge = Speed = Strength = SpeedCeiling = 0;
+                OperatingOnHelium = false;
+                FullChargeSpeedCeiling = maximumSpeed * fullFieldFraction;
                 Phase = DrivePhase.Blocked;
                 Status = "Below minimum warp speed (1 km/s)";
                 return;
@@ -155,6 +175,20 @@ namespace WarpTen.Simulation
             }
         }
 
+        internal double MaximumForFuel(double maximumSpeed) => OperatingOnHelium
+            ? Min(maximumSpeed * SpeedMultiplier, WarpSpeedPolicy.NativeVectorSpeedLimit)
+            : maximumSpeed;
+
+        private double EvaluateSpeed(Tuning tuning, double maximumSpeed) => FullChargeSpeedCeiling > 0
+            ? WarpSpeedPolicy.FromFlow(MaximumForFuel(maximumSpeed) / SpeedMultiplier * fullFieldFraction,
+                  speedSupply, tuning.MinimumFlowFraction) * (SpeedCeiling / FullChargeSpeedCeiling) * SpeedMultiplier
+            : 0;
+
+        internal double SpeedAtMaximum(Tuning tuning, double maximumSpeed) =>
+            ratedMaximumSpeed == maximumSpeed || !(FullChargeSpeedCeiling > 0)
+                ? Speed
+                : EvaluateSpeed(tuning, maximumSpeed);
+
         public void ConfirmWarpEntry()
         {
             if (Phase != DrivePhase.Ready)
@@ -166,6 +200,8 @@ namespace WarpTen.Simulation
         public void Reset()
         {
             Timer = LeftCharge = RightCharge = Speed = Strength = SpeedCeiling = FullChargeSpeedCeiling = 0;
+            lastSupply = 0;
+            OperatingOnHelium = false;
             Phase = DrivePhase.Offline;
         }
     }

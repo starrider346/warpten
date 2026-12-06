@@ -5,19 +5,20 @@
     <GamePath Condition="'$(GamePath)' == ''">$(HOME)/Library/Application Support/Steam/steamapps/common/StellarDrive Demo</GamePath>
   </PropertyGroup>
   <Import Project="../Local.props" Condition="Exists('../Local.props')" />
+  <Import Project="../StellarWorks.props" />
   <PropertyGroup>
-    <PonderPath Condition="'$(PonderPath)' == ''">$(MSBuildThisFileDirectory)../../Ponder/Releases/Ponder.dll</PonderPath>
-    <StellarStriderLibPath Condition="'$(StellarStriderLibPath)' == ''">$(MSBuildThisFileDirectory)../../StellarStriderLib/StellarStriderLib/bin/Debug/netstandard2.1/StellarStriderLib.dll</StellarStriderLibPath>
+    <PonderPath Condition="'$(PonderPath)' == '' and Exists('$(MSBuildThisFileDirectory)../../Ponder/Releases/Ponder.dll')">$(MSBuildThisFileDirectory)../../Ponder/Releases/Ponder.dll</PonderPath>
     <ManagedPath>$(GamePath)/StellarDrive_Data/Managed</ManagedPath>
     <LoaderPath>$(GamePath)/MelonLoader/net35</LoaderPath>
+    <PonderPath Condition="'$(PonderPath)' == ''">$(GamePath)/Mods/Ponder.dll</PonderPath>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="Ponder"><HintPath>$(PonderPath)</HintPath><Private>false</Private></Reference>
-    <Reference Include="StellarStriderLib"><HintPath>$(StellarStriderLibPath)</HintPath><Private>false</Private></Reference>
+    <Reference Include="Ponder" HintPath="$(PonderPath)" Private="false" />
+    <Compile Include="../WarpTen/ModelCatalog.cs" Link="ModelCatalog.cs" />
     <Reference Include="$(ManagedPath)/*.dll" Exclude="$(ManagedPath)/mscorlib.dll;$(ManagedPath)/netstandard.dll;$(ManagedPath)/System*.dll;$(ManagedPath)/Mono*.dll"><Private>false</Private></Reference>
     <Reference Include="$(LoaderPath)/0Harmony.dll"><Private>false</Private></Reference>
   </ItemGroup>
-  <Target Name="RequirePonderApi" BeforeTargets="PrepareForBuild">
-    <Error Condition="!Exists('$(PonderPath)')" Text="Building the embedded guide adapter requires Ponder's public API. Build Ponder separately or set PonderPath to its DLL. Ponder remains optional at runtime." />
+  <Target Name="RequirePonderApi" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(PonderPath)' != '' and !Exists('$(PonderPath)')" Text="Ponder 2.0 DLL was not found at '$(PonderPath)'. Build Ponder 2.0 in Release or set PonderPath to its DLL in Local.props." />
   </Target>
 </Project>

@@ -3,26 +3,23 @@ using System.Linq;
 using System;
 using Compute.Api;
 using Newtonsoft.Json.Linq;
-using Ships.Interface.Model.Parts.Common;
-using StellarStriderLib;
+using StellarWorks.API;
 
 namespace WarpTen.StellarCompute
 {
     public static class Adapter
     {
-        public static Action<SocketObject> Initialize(Func<uint, ushort, JObject> read)
+        public static void Initialize(ContentId core, byte socket, Func<uint, ushort, JObject> read)
         {
             Convert(new JObject { ["probe"] = new JArray(true, 1d, "ok", JValue.CreateNull()) });
-            Action<SocketObject> configure = PeripheralRegistry.ConfigureSocket;
             PeripheralRegistry.Register(new PeripheralDefinition
             {
                 TypeId = "warpten:warp_core",
-                Part = PartRef.Mod("warpten:core"),
-                SocketId = 4,
+                Part = core,
+                SocketId = socket,
                 Methods = new[] { "getTelemetry" },
                 CreateDevice = context => new Core(context, read)
             });
-            return configure;
         }
 
         private sealed class Core : PeripheralDevice
