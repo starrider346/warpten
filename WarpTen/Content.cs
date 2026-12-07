@@ -74,7 +74,8 @@ namespace WarpTen
             {
                 Prerequisites = new[] { new ContentId("native", "20") },
                 Costs = Recipe(80, 60, shards: 20),
-                UnlocksParts = PartCatalog.Parts.Select(part => Key(part.Id)).ToArray()
+                UnlocksParts = PartCatalog.Parts.Select(part => Key(part.Id)).ToArray(),
+                UnlocksRecipes = MatrixItems.GetRecipeIds()
             });
         }
 

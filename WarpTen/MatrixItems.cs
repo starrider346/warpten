@@ -1,9 +1,11 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Items.Model;
 using StellarWorks.API;
 using StellarWorks.Assets;
 using StellarWorks.Content;
+using StellarWorks.Parts;
 using UnityEngine;
 using WarpTen.Simulation;
 
@@ -16,16 +18,42 @@ namespace WarpTen
 
         private static string Key(MatrixGrade grade) => "annihilation_matrix_" + char.ToLowerInvariant(grade.Code);
 
+        public static ContentId[] GetRecipeIds() => MatrixGrade.All.Select(grade => Content.Key(Key(grade))).ToArray();
+
         public static void Register(ModContext mod)
         {
+            ContentId? previousMatrix = null;
             foreach (var grade in MatrixGrade.All)
             {
-                mod.Items.Register(new ItemDefinition(Content.Key(Key(grade)), $"Annihilation Matrix — Grade {grade.Code}")
+                var id = Content.Key(Key(grade));
+                var name = $"Annihilation Matrix — Grade {grade.Code}";
+                mod.Items.Register(new ItemDefinition(id, name)
                 {
                     Mass = 1,
                     StackSize = 1,
                     Icon = new AssetReference(Content.ModId, $"icons/matrix_{char.ToLowerInvariant(grade.Code)}.png")
                 });
+
+                var (shards, iron, copper, glass) = grade.Code switch
+                {
+                    'D' => (25, 40, 30, 20),
+                    'C' => (50, 60, 45, 30),
+                    'B' => (75, 80, 60, 45),
+                    'A' => (100, 120, 90, 60),
+                    _ => throw new ArgumentOutOfRangeException(nameof(grade), grade.Code, "Unknown matrix grade.")
+                };
+                var ingredients = new List<ItemCost>
+                {
+                    new(Item.Native.StellarShard, shards),
+                    new(Item.Native.Iron, iron),
+                    new(Item.Native.Copper, copper),
+                    new(Item.Native.Glass, glass)
+                };
+                if (previousMatrix is { } requiredMatrix)
+                    ingredients.Add(new ItemCost(requiredMatrix, 1));
+
+                mod.Recipes.Register(new RecipeDefinition(id, name, id) { Ingredients = ingredients });
+                previousMatrix = id;
             }
         }
 

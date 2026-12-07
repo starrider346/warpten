@@ -9,7 +9,7 @@ using UnityEngine;
 using WarpTen.Runtime;
 using WarpTen.Simulation;
 
-[assembly: MelonInfo(typeof(WarpTen.Plugin), "Warp10", "1.2.0", "StriderDev")]
+[assembly: MelonInfo(typeof(WarpTen.Plugin), "Warp10", "1.3.0", "StriderDev")]
 [assembly: MelonGame("CuriousOwlGames", "StellarDrive")]
 [assembly: MelonAdditionalDependencies("StellarWorks")]
 [assembly: MelonOptionalDependencies("Compute", "Ponder")]
